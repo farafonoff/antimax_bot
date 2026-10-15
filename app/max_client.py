@@ -1,4 +1,8 @@
 from pymax import Client, Message, PresenceEvent, ReactionUpdateEvent, ExtraConfig, SyncOverrides
+import aiohttp
+from aiogram.types import BufferedInputFile
+from pymax.protocol.enums import Opcode
+from pymax.types import VideoRequest
 from pymax.types import PhotoAttachment, VideoAttachment, AudioAttachment, FileAttachment, StickerAttachment
 
 from app import receipts
@@ -8,6 +12,53 @@ from app.context import Context
 
 MAX_NO_FORWARD_TAG = "#frommax"
 
+
+
+TG_BOT_UPLOAD_LIMIT = 50 * 1024 * 1024
+
+
+async def _resolve_max_video_url(ctx: Context, chat_id: int, message_id, v: VideoAttachment) -> str | None:
+    """Ask MAX for the video's mp4 URL.
+
+    The web client's VIDEO_PLAY request also carries the attachment `token`,
+    which pymax's own `get_video_by_id` omits, so try the token form first and
+    fall back to it.
+    """
+    client = ctx.max_client
+    url = None
+    try:
+        resp = await client._app.invoke(
+            Opcode.VIDEO_PLAY,
+            {"videoId": v.video_id, "token": v.token, "chatId": chat_id, "messageId": message_id},
+        )
+        req = VideoRequest.model_validate(resp.payload) if resp.payload else None
+        url = req.url if req else None
+    except Exception:
+        log.warning("MAX VIDEO_PLAY (with token) failed chat=%s msg=%s", chat_id, message_id, exc_info=True)
+    if not url:
+        try:
+            req = await client.get_video_by_id(chat_id, message_id, v.video_id)
+            url = req.url if req else None
+        except Exception:
+            log.warning("MAX get_video_by_id failed chat=%s msg=%s", chat_id, message_id, exc_info=True)
+    return url
+
+
+async def _download_max_video(url: str, video_id) -> bytes | None:
+    """Fetch the mp4 ourselves, for when Telegram can't (the URL carries `srcIp=`,
+    >20MB, ...). Bot uploads are capped at 50MB."""
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300)) as session:
+            async with session.get(url) as r:
+                r.raise_for_status()
+                if (r.content_length or 0) > TG_BOT_UPLOAD_LIMIT:
+                    log.warning("MAX video %s too big for bot upload (%s bytes)", video_id, r.content_length)
+                    return None
+                data = await r.read()
+        return data if len(data) <= TG_BOT_UPLOAD_LIMIT else None
+    except Exception:
+        log.warning("MAX video download failed video_id=%s", video_id, exc_info=True)
+        return None
 
 def _inject_no_forward_tag(text: str, sent: bool) -> str:
     """Append the no-forward tag if something was already sent."""
@@ -193,7 +244,28 @@ def build_max_client(ctx: Context) -> Client:
 
         for v in videos:
             caption = _inject_no_forward_tag(caption or "", sent) if caption else None
-            await ctx.tg_send_video(thread_id, v.thumbnail, caption_html=caption)
+            video_url = await _resolve_max_video_url(ctx, chat_id, message.id, v)
+            delivered = False
+            if video_url:
+                # Cheapest first: let Telegram's servers pull the URL. If MAX's signed
+                # URL is IP-bound or too big for that, upload the bytes ourselves.
+                try:
+                    await ctx.tg_send_video(thread_id, video_url, thumbnail=v.thumbnail, caption_html=caption)
+                    delivered = True
+                except Exception:
+                    log.info("TG couldn't fetch MAX video URL, uploading bytes instead", exc_info=True)
+                if not delivered and (data := await _download_max_video(video_url, v.video_id)):
+                    try:
+                        await ctx.tg_send_video(
+                            thread_id, BufferedInputFile(data, filename=f"{v.video_id}.mp4"),
+                            thumbnail=v.thumbnail, caption_html=caption,
+                        )
+                        delivered = True
+                    except Exception:
+                        log.warning("TG send_video upload failed", exc_info=True)
+            if not delivered:
+                # Nothing worked (lookup failed, >50MB, ...): the preview beats nothing.
+                await ctx.tg_send_photo(thread_id, v.thumbnail, caption_html=caption)
             sent = True
             caption = None  # only caption on first media
 

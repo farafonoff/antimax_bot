@@ -1,0 +1,13 @@
+{
+ "request": {
+  "videoId": 17077492932476,
+  "token": "<redacted 87 chars>",
+  "chatId": 90429672,
+  "messageId": 117422946099077884
+ },
+ "response": {
+  "cache": true,
+  "EXTERNAL": "https://m.ok.ru/video/17077492932476",
+  "MP4_720": "https://example.invalid/placeholder"
+ }
+}
