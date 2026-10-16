@@ -267,8 +267,8 @@ def build_max_client(ctx: Context) -> Client:
                 try:
                     await ctx.tg_send_video(thread_id, video_url, caption_html=caption)
                     delivered = True
-                except Exception:
-                    log.info("TG couldn't fetch MAX video URL, uploading bytes instead", exc_info=True)
+                except Exception as e:
+                    log.info("TG send_video by URL failed (%s: %s), uploading bytes instead", type(e).__name__, e, exc_info=True)
                 if not delivered and (data := await _download_max_video(video_url, v.video_id)):
                     try:
                         await ctx.tg_send_video(
