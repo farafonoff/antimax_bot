@@ -544,7 +544,7 @@ class Context:
             )
         )
 
-    async def tg_send_photo(self, thread_id: int, url: str, caption_html: str | None = None):
+    async def tg_send_photo(self, thread_id: int, url: str | InputFile, caption_html: str | None = None):
         return await self._safe(
             lambda: self.bot.send_photo(
                 chat_id=self.group_id,
@@ -636,7 +636,7 @@ class Context:
             )
         )
 
-    async def tg_send_video(self, thread_id: int, url: str | InputFile, thumbnail: str | None = None, caption_html: str | None = None):
+    async def tg_send_video(self, thread_id: int, url: str | InputFile, thumbnail: InputFile | None = None, caption_html: str | None = None):
         return await self._safe(
             lambda: self.bot.send_video(
                 chat_id=self.group_id,

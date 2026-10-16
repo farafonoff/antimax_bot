@@ -60,6 +60,21 @@ async def _download_max_video(url: str, video_id) -> bytes | None:
         log.warning("MAX video download failed video_id=%s", video_id, exc_info=True)
         return None
 
+async def _thumbnail_input(url: str | None, video_id) -> BufferedInputFile | None:
+    """Bot API only takes a thumbnail as an upload (a URL str fails validation), and
+    Telegram often can't fetch MAX's CDN URLs itself, so pull the jpg ourselves."""
+    if not url:
+        return None
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+            async with session.get(url) as r:
+                r.raise_for_status()
+                return BufferedInputFile(await r.read(), filename=f"{video_id}.jpg")
+    except Exception:
+        log.warning("MAX video thumbnail download failed video_id=%s", video_id, exc_info=True)
+        return None
+
+
 def _inject_no_forward_tag(text: str, sent: bool) -> str:
     """Append the no-forward tag if something was already sent."""
     if sent:
@@ -250,7 +265,7 @@ def build_max_client(ctx: Context) -> Client:
                 # Cheapest first: let Telegram's servers pull the URL. If MAX's signed
                 # URL is IP-bound or too big for that, upload the bytes ourselves.
                 try:
-                    await ctx.tg_send_video(thread_id, video_url, thumbnail=v.thumbnail, caption_html=caption)
+                    await ctx.tg_send_video(thread_id, video_url, caption_html=caption)
                     delivered = True
                 except Exception:
                     log.info("TG couldn't fetch MAX video URL, uploading bytes instead", exc_info=True)
@@ -258,14 +273,17 @@ def build_max_client(ctx: Context) -> Client:
                     try:
                         await ctx.tg_send_video(
                             thread_id, BufferedInputFile(data, filename=f"{v.video_id}.mp4"),
-                            thumbnail=v.thumbnail, caption_html=caption,
+                            thumbnail=await _thumbnail_input(v.thumbnail, v.video_id), caption_html=caption,
                         )
                         delivered = True
                     except Exception:
                         log.warning("TG send_video upload failed", exc_info=True)
             if not delivered:
                 # Nothing worked (lookup failed, >50MB, ...): the preview beats nothing.
-                await ctx.tg_send_photo(thread_id, v.thumbnail, caption_html=caption)
+                await ctx.tg_send_photo(
+                    thread_id, await _thumbnail_input(v.thumbnail, v.video_id) or v.thumbnail,
+                    caption_html=caption,
+                )
             sent = True
             caption = None  # only caption on first media
 
