@@ -1,4 +1,35 @@
 services:
+  # One-shot at every start: rebuild the databases from the S3 replica, but ONLY if the local
+  # files are missing. A fresh host therefore comes up with the same state; a host that still
+  # has its files keeps them. (Wipe ./data and ./cache on a host before restarting it after the
+  # bot ran somewhere else, otherwise the stale local files win.)
+  restore:
+    image: litestream/litestream:0.5.21
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        litestream restore -if-db-not-exists -if-replica-exists -config /etc/litestream.yml /bridge/data/db.sqlite &&
+        litestream restore -if-db-not-exists -if-replica-exists -config /etc/litestream.yml /bridge/cache/main.db
+    environment: &ls_env
+      STATE_BUCKET: ${STATE_BUCKET:-ownvpn-state-540984846131}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+    volumes: &ls_vols
+      - ./cache:/bridge/cache
+      - ./data:/bridge/data
+      - ./litestream.yml:/etc/litestream.yml:ro
+
+  # Continuous replication. ONLY ONE host may run this stack at a time (single writer per
+  # bucket path); stop it here before starting it somewhere else.
+  litestream:
+    image: litestream/litestream:0.5.21
+    command: replicate -config /etc/litestream.yml
+    restart: unless-stopped
+    environment: *ls_env
+    volumes: *ls_vols
+    depends_on:
+      restore:
+        condition: service_completed_successfully
+
   bridge:
     build: .
     restart: unless-stopped
@@ -7,3 +38,6 @@ services:
       - ./cache:/bridge/cache   # MAX session (main.db) — keeps you logged in
       - ./data:/bridge/data     # bridge routing DB
     stop_grace_period: 15s
+    depends_on:
+      restore:
+        condition: service_completed_successfully

@@ -1,0 +1,13 @@
+# Continuous replication of the bot's two SQLite databases to S3.
+# Paths are the in-container paths (same in the bot and the litestream containers).
+# STATE_BUCKET and AWS_REGION come from docker-compose.yml; credentials come from the
+# EC2 instance role / ECS task role (no keys in files).
+dbs:
+  - path: /bridge/data/db.sqlite        # bridge routing DB
+    replica:
+      url: s3://${STATE_BUCKET}/bot/db
+      sync-interval: 60s
+  - path: /bridge/cache/main.db         # MAX session: keeps the account logged in
+    replica:
+      url: s3://${STATE_BUCKET}/bot/session
+      sync-interval: 60s
